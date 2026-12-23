@@ -1,0 +1,15 @@
+{
+  "name": "fps-arena-backend",
+  "version": "1.0.0",
+  "description": "Zero-dependency Node.js v20 REST backend with atomic JSON-WAL persistence for FPS Arena (profiles, shop, weapon upgrades, daily challenges, leaderboards, match history).",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node test_api.js"
+  },
+  "license": "MIT"
+}

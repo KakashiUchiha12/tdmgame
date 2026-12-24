@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en-us">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, user-scalable=no, shrink-to-fit=yes">
+    <title>APEX PROTOCOL | TDM Crimson Grounds (HD)</title>
+    <link rel="shortcut icon" href="TemplateData/favicon.ico">
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #070b12;
+        color: #e2e8f0;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      }
+      #unity-container {
+        position: relative;
+        width: 100vw;
+        height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: radial-gradient(circle at 50% 35%, #111c2d 0%, #070b12 75%);
+      }
+      #unity-canvas {
+        width: 100%;
+        height: 100%;
+        background: #070b12;
+        display: block;
+      }
+      #loading-overlay {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: radial-gradient(circle at 50% 35%, #111c2d 0%, #070b12 80%);
+        z-index: 20;
+        padding: 24px;
+        box-sizing: border-box;
+      }
+      .loader-card {
+        width: min(520px, 92vw);
+        background: rgba(13, 20, 32, 0.92);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        border-radius: 10px;
+        padding: 28px 26px;
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+        text-align: center;
+      }
+      .loader-title {
+        font-size: 24px;
+        font-weight: 800;
+        letter-spacing: 3px;
+        color: #f8fafc;
+        margin: 0 0 6px 0;
+      }
+      .loader-sub {
+        font-size: 12px;
+        letter-spacing: 1.5px;
+        color: #38bdf8;
+        margin: 0 0 22px 0;
+        text-transform: uppercase;
+      }
+      .bar-track {
+        width: 100%;
+        height: 14px;
+        background: #0b1220;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        border-radius: 999px;
+        overflow: hidden;
+      }
+      .bar-fill {
+        width: 2%;
+        height: 100%;
+        background: linear-gradient(90deg, #0284c7, #38bdf8, #34d399);
+        transition: width 0.15s ease;
+      }
+      .status-line {
+        margin-top: 14px;
+        font-size: 14px;
+        font-weight: 600;
+        color: #fbbf24;
+      }
+      .hint-line {
+        margin-top: 8px;
+        font-size: 12px;
+        color: #94a3b8;
+        line-height: 1.45;
+      }
+      .error-box {
+        display: none;
+        margin-top: 16px;
+        padding: 12px;
+        background: rgba(127, 29, 29, 0.5);
+        border: 1px solid #ef4444;
+        border-radius: 6px;
+        color: #fecaca;
+        font-size: 13px;
+        text-align: left;
+        word-break: break-word;
+      }
+      .retry-btn {
+        display: none;
+        margin-top: 14px;
+        padding: 10px 22px;
+        border: none;
+        border-radius: 6px;
+        background: #f59e0b;
+        color: #0b1220;
+        font-weight: 800;
+        font-size: 13px;
+        letter-spacing: 1px;
+        cursor: pointer;
+      }
+      #fullscreen-btn {
+        position: absolute;
+        right: 14px;
+        bottom: 14px;
+        z-index: 15;
+        padding: 7px 12px;
+        background: rgba(13, 20, 32, 0.8);
+        border: 1px solid rgba(56, 189, 248, 0.4);
+        border-radius: 6px;
+        color: #e2e8f0;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        display: none;
+      }
+      #unity-warning {
+        position: absolute;
+        left: 50%;
+        top: 10px;
+        transform: translateX(-50%);
+        z-index: 30;
+        max-width: 90vw;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="unity-container">
+      <canvas id="unity-canvas" tabindex="-1"></canvas>
+      <div id="loading-overlay">
+        <div class="loader-card">
+          <div class="loader-title">APEX PROTOCOL</div>
+          <div class="loader-sub">TDM Crimson Grounds // HD Web Edition</div>
+          <div class="bar-track"><div id="bar-fill" class="bar-fill"></div></div>
+          <div id="status-line" class="status-line">Initializing WebGL loader...</div>
+          <div id="hint-line" class="hint-line">First load caches Core &amp; Lobby (~348 MB) on disk. HD maps stream on demand when you deploy!</div>
+          <div id="error-box" class="error-box"></div>
+          <button id="retry-btn" class="retry-btn" onclick="location.reload()">RETRY</button>
+        </div>
+      </div>
+      <div id="unity-warning"></div>
+      <button id="fullscreen-btn">FULLSCREEN</button>
+    </div>
+
+    <script>
+      var canvas = document.querySelector("#unity-canvas");
+      var overlay = document.querySelector("#loading-overlay");
+      var barFill = document.querySelector("#bar-fill");
+      var statusLine = document.querySelector("#status-line");
+      var errorBox = document.querySelector("#error-box");
+      var retryBtn = document.querySelector("#retry-btn");
+      var fsBtn = document.querySelector("#fullscreen-btn");
+
+      var BUILD_VERSION = "2.2.14";
+      var CACHE_NAME = "apex-protocol-gh-" + BUILD_VERSION;
+      var IS_LOCAL = (location.hostname === "127.0.0.1" || location.hostname === "localhost");
+      var CDN_BASE = IS_LOCAL ? "" : "https://cdn.jsdelivr.net/gh/KakashiUchiha12/tdmgame@8d730a0/";
+      var PART0_MASK_BYTES = 64;
+      var PART0_MASK_KEY = 0x5A;
+      var buildUrl = "Build";
+      var cdnBuildUrl = CDN_BASE + "Build";
+      var loaderUrl = cdnBuildUrl + "/WebGL.loader.js";
+      var RAW_DATA_BYTES = 428762754;
+      var DATA_PARTS = [];
+      for (var pIdx = 0; pIdx < 88; pIdx++) {
+        var suffix = pIdx < 10 ? "00" + pIdx : (pIdx < 100 ? "0" + pIdx : String(pIdx));
+        DATA_PARTS.push({ url: buildUrl + "/WebGL.data.part" + suffix, bytes: 4194304 });
+      }
+      DATA_PARTS.push({ url: buildUrl + "/WebGL.data.part088", bytes: 570146 });
+      var TOTAL_GZ_BYTES = 369668898;
+
+      function showError(msg) {
+        errorBox.style.display = "block";
+        errorBox.textContent = String(msg || "Unknown loading error");
+        retryBtn.style.display = "inline-block";
+        statusLine.textContent = "Loading interrupted";
+        statusLine.style.color = "#f87171";
+      }
+
+      function unityShowBanner(msg, type) {
+        var warningBanner = document.querySelector("#unity-warning");
+        var div = document.createElement("div");
+        div.innerHTML = msg;
+        div.style.cssText = "padding:10px 14px;border-radius:6px;margin:4px 0;font-size:13px;" +
+          (type === "error" ? "background:#991b1b;color:#fff;" : "background:#92400e;color:#fff;");
+        warningBanner.appendChild(div);
+        if (type !== "error") {
+          setTimeout(function () {
+            if (div.parentNode) div.parentNode.removeChild(div);
+          }, 5000);
+        } else {
+          showError(msg);
+        }
+      }
+
+      async function openPartCache() {
+        try {
+          if (typeof caches !== "undefined" && caches && typeof caches.open === "function") {
+            var keys = await caches.keys();
+            for (var i = 0; i < keys.length; i++) {
+              if ((keys[i].indexOf("apex-protocol-") === 0) && keys[i] !== CACHE_NAME) {
+                caches.delete(keys[i]).catch(function () {});
+              }
+            }
+            return await caches.open(CACHE_NAME);
+          }
+        } catch (e) {}
+        return null;
+      }
+
+      async function fetchPartToCacheOrBlob(part, index, cache, receivedByPart, updateProgress) {
+        if (cache) {
+          try {
+            var cached = await cache.match(part.url);
+            if (cached) {
+              var cLen = Number(cached.headers.get("Content-Length") || 0);
+              if (cLen === part.bytes) {
+                receivedByPart[index] = part.bytes;
+                updateProgress("Loaded cached core");
+                return { cached: true, url: part.url };
+              }
+            }
+          } catch (e) {}
+        }
+
+        var lastErr = null;
+        var MAX_ATTEMPTS = 6;
+        for (var attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+          var ac = typeof AbortController === "function" ? new AbortController() : null;
+          var stallTimer = null;
+          var resetStallTimer = function () {
+            if (!ac) return;
+            if (stallTimer) clearTimeout(stallTimer);
+            stallTimer = setTimeout(function () {
+              try { ac.abort(); } catch (e) {}
+            }, 30000);
+          };
+
+          try {
+            // Prefer jsDelivr (Cloudflare local POP — ~100x faster than github.io Fastly in South Asia); fall back to origin on retries 5-6
+            var useOrigin = attempt >= 5;
+            var baseUrl = useOrigin ? part.url : (CDN_BASE + part.url);
+            var reqUrl = attempt >= 6 ? baseUrl + "?r=" + Date.now() : baseUrl;
+            var fetchOpts = {};
+            if (attempt > 1) fetchOpts.cache = "no-store";
+            if (ac) fetchOpts.signal = ac.signal;
+
+            resetStallTimer();
+            var resp = await fetch(reqUrl, fetchOpts);
+            if (!resp.ok) throw new Error("HTTP " + resp.status + " for " + part.url);
+
+            var partChunks = [];
+            var got = 0;
+            if (resp.body && resp.body.getReader) {
+              var reader = resp.body.getReader();
+              while (true) {
+                resetStallTimer();
+                var step = await reader.read();
+                if (step.done) break;
+                partChunks.push(step.value);
+                got += step.value.byteLength;
+                receivedByPart[index] = got;
+                updateProgress("Downloading core (" + (index + 1) + "/" + DATA_PARTS.length + ")");
+              }
+            } else {
+              var ab = await resp.arrayBuffer();
+              partChunks.push(ab);
+              got = ab.byteLength;
+              receivedByPart[index] = got;
+              updateProgress("Downloading core (" + (index + 1) + "/" + DATA_PARTS.length + ")");
+            }
+            if (stallTimer) clearTimeout(stallTimer);
+
+            if (got !== part.bytes) {
+              throw new Error("Incomplete chunk " + part.url + " (" + got + " / " + part.bytes + " bytes)");
+            }
+
+            var partBlob = new Blob(partChunks, { type: "application/octet-stream" });
+            partChunks.length = 0;
+
+            if (cache) {
+              try {
+                await cache.put(part.url, new Response(partBlob, {
+                  status: 200,
+                  headers: {
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": String(part.bytes)
+                  }
+                }));
+                return { cached: true, url: part.url };
+              } catch (cacheErr) {}
+            }
+            return { cached: false, blob: partBlob };
+          } catch (err) {
+            if (stallTimer) clearTimeout(stallTimer);
+            lastErr = err;
+            receivedByPart[index] = 0;
+            if (attempt < MAX_ATTEMPTS) {
+              await new Promise(function (r) { setTimeout(r, Math.min(6000, attempt * 1200)); });
+            }
+          }
+        }
+        throw lastErr || new Error("Failed to download " + part.url);
+      }
+
+      async function prepareAllParts() {
+        var cache = await openPartCache();
+        var receivedByPart = new Array(DATA_PARTS.length).fill(0);
+
+        function updateProgress(prefix) {
+          var sum = 0;
+          for (var i = 0; i < receivedByPart.length; i++) sum += receivedByPart[i];
+          var pct = Math.min(82, Math.max(2, Math.round((sum / TOTAL_GZ_BYTES) * 82)));
+          var mb = (sum / (1024 * 1024)).toFixed(0);
+          var totMb = (TOTAL_GZ_BYTES / (1024 * 1024)).toFixed(0);
+          barFill.style.width = pct + "%";
+          statusLine.textContent = prefix + ": " + mb + " / " + totMb + " MB (" + pct + "%)";
+        }
+
+        var results = new Array(DATA_PARTS.length);
+        var nextIdx = 0;
+        async function worker() {
+          while (nextIdx < DATA_PARTS.length) {
+            var myIdx = nextIdx++;
+            results[myIdx] = await fetchPartToCacheOrBlob(DATA_PARTS[myIdx], myIdx, cache, receivedByPart, updateProgress);
+          }
+        }
+        await Promise.all([worker(), worker(), worker(), worker()]);
+        return { cache: cache, parts: results };
+      }
+
+      function createDecompressedDataStream(prepared) {
+        if (typeof DecompressionStream !== "function") {
+          throw new Error("Browser does not support DecompressionStream('gzip'). Please use modern Chrome, Edge, or Firefox.");
+        }
+
+        var partIdx = 0;
+        var currentReader = null;
+        var unmaskRemaining = 0;
+
+        var gzStream = new ReadableStream({
+          async pull(controller) {
+            try {
+              while (true) {
+                if (!currentReader) {
+                  if (partIdx >= prepared.parts.length) {
+                    controller.close();
+                    return;
+                  }
+                  var isPart0 = (partIdx === 0);
+                  var p = prepared.parts[partIdx];
+                  var partStream = null;
+                  if (p.cached && prepared.cache) {
+                    var cachedResp = await prepared.cache.match(p.url);
+                    if (cachedResp && cachedResp.body) {
+                      partStream = cachedResp.body;
+                    }
+                  } else if (p.blob) {
+                    partStream = p.blob.stream();
+                  }
+
+                  if (!partStream) {
+                    throw new Error("Missing cached part stream #" + partIdx);
+                  }
+                  prepared.parts[partIdx] = null;
+                  partIdx++;
+                  unmaskRemaining = isPart0 ? PART0_MASK_BYTES : 0;
+                  currentReader = partStream.getReader();
+                }
+
+                var step = await currentReader.read();
+                if (step.done) {
+                  currentReader = null;
+                  continue;
+                }
+                var chunk = step.value;
+                if (unmaskRemaining > 0 && chunk && chunk.byteLength > 0) {
+                  chunk = new Uint8Array(chunk);
+                  var n = Math.min(unmaskRemaining, chunk.byteLength);
+                  for (var k = 0; k < n; k++) chunk[k] ^= PART0_MASK_KEY;
+                  unmaskRemaining -= n;
+                }
+                controller.enqueue(chunk);
+                return;
+              }
+            } catch (e) {
+              controller.error(e);
+            }
+          },
+          cancel() {
+            if (currentReader) {
+              try { currentReader.cancel(); } catch (e) {}
+              currentReader = null;
+            }
+          }
+        });
+
+        return gzStream.pipeThrough(new DecompressionStream("gzip"));
+      }
+
+      function loadUnityLoaderScript() {
+        return new Promise(function (resolve, reject) {
+          function trySrc(src, fallbackSrc) {
+            var script = document.createElement("script");
+            script.src = src;
+            script.crossOrigin = "anonymous";
+            script.onload = function () {
+              if (typeof createUnityInstance === "function") resolve();
+              else if (fallbackSrc) trySrc(fallbackSrc, null);
+              else reject(new Error("createUnityInstance missing from WebGL.loader.js"));
+            };
+            script.onerror = function () {
+              if (fallbackSrc) trySrc(fallbackSrc, null);
+              else reject(new Error("Failed to load " + src));
+            };
+            document.body.appendChild(script);
+          }
+          trySrc(loaderUrl, buildUrl + "/WebGL.loader.js");
+        });
+      }
+
+      function rewriteToFastCdn(rawUrl) {
+        if (typeof rawUrl !== "string") return rawUrl;
+        if (rawUrl.indexOf("cdn.jsdelivr.net") !== -1) return rawUrl;
+        var m = rawUrl.match(/\/?(MapBundles\/(?!manifest\.json)[^?#]+)/i);
+        if (m && m[1]) return CDN_BASE + m[1];
+        var s = rawUrl.match(/\/?(StreamingAssets\/[^?#]+)/i);
+        if (s && s[1]) return CDN_BASE + s[1];
+        return rawUrl;
+      }
+
+      (function boot() {
+        return (async function () {
+        try {
+          statusLine.textContent = "Loading HD WebGL engine (Cloudflare CDN)...";
+          // Route Unity XHR/fetch MapBundles & StreamingAssets through fast Cloudflare/jsDelivr CDN
+          var origXhrOpen = XMLHttpRequest.prototype.open;
+          XMLHttpRequest.prototype.open = function (method, url) {
+            var args = Array.prototype.slice.call(arguments);
+            if (typeof url === "string") args[1] = rewriteToFastCdn(url);
+            return origXhrOpen.apply(this, args);
+          };
+
+          var preparedPromise = prepareAllParts();
+          await loadUnityLoaderScript();
+          var prepared = await preparedPromise;
+
+          var virtualDataUrl = buildUrl + "/WebGL.data";
+          var origFetch = window.fetch.bind(window);
+          var served = false;
+          window.fetch = function (resource, init) {
+            var reqUrl = typeof resource === "string" ? resource : (resource && resource.url ? resource.url : "");
+            if (reqUrl.indexOf("WebGL.data") !== -1 && !served) {
+              served = true;
+              var rawStream = createDecompressedDataStream(prepared);
+              return Promise.resolve(new Response(rawStream, {
+                status: 200,
+                statusText: "OK",
+                headers: {
+                  "Content-Type": "application/octet-stream",
+                  "Content-Length": String(RAW_DATA_BYTES)
+                }
+              }));
+            }
+            if (typeof resource === "string") {
+              var rewritten = rewriteToFastCdn(resource);
+              if (rewritten !== resource) return origFetch(rewritten, init);
+            }
+            return origFetch(resource, init);
+          };
+
+          var config = {
+            arguments: [],
+            dataUrl: virtualDataUrl,
+            frameworkUrl: cdnBuildUrl + "/WebGL.framework.js.unityweb",
+            codeUrl: cdnBuildUrl + "/WebGL.wasm.unityweb",
+            streamingAssetsUrl: CDN_BASE + "StreamingAssets",
+            companyName: "LastZ",
+            productName: "Apex Protocol",
+            productVersion: BUILD_VERSION,
+            devicePixelRatio: 1,
+            cacheControl: function (url) {
+              if (url && url.indexOf("WebGL.data") !== -1) return "no-store";
+              return "must-revalidate";
+            },
+            showBanner: unityShowBanner
+          };
+
+          statusLine.textContent = "Unpacking Core & starting Unity engine (84%)...";
+          barFill.style.width = "84%";
+
+          var unityInstance = await createUnityInstance(canvas, config, function (progress) {
+            var pct = Math.min(100, Math.round(84 + progress * 16));
+            barFill.style.width = pct + "%";
+            statusLine.textContent = "Unpacking Core & starting Unity engine (" + pct + "%)...";
+          });
+
+          overlay.style.display = "none";
+          fsBtn.style.display = "block";
+          fsBtn.onclick = function () {
+            unityInstance.SetFullscreen(1);
+          };
+        } catch (err) {
+          showError(err && err.message ? err.message : err);
+        }
+        })();
+      })();
+    </script>
+  </body>
+</html>

@@ -170,23 +170,23 @@
       var retryBtn = document.querySelector("#retry-btn");
       var fsBtn = document.querySelector("#fullscreen-btn");
 
-      var BUILD_VERSION = "2.2.14";
+      var BUILD_VERSION = "2.2.16";
       var CACHE_NAME = "apex-protocol-gh-" + BUILD_VERSION;
       var IS_LOCAL = (location.hostname === "127.0.0.1" || location.hostname === "localhost");
-      var CDN_BASE = IS_LOCAL ? "" : "https://cdn.jsdelivr.net/gh/KakashiUchiha12/tdmgame@8d730a0/";
+      var CDN_BASE = IS_LOCAL ? "" : "https://cdn.jsdelivr.net/gh/KakashiUchiha12/tdmgame@ea7f6ab/";
       var PART0_MASK_BYTES = 64;
       var PART0_MASK_KEY = 0x5A;
       var buildUrl = "Build";
       var cdnBuildUrl = CDN_BASE + "Build";
       var loaderUrl = cdnBuildUrl + "/WebGL.loader.js";
-      var RAW_DATA_BYTES = 428762754;
+      var RAW_DATA_BYTES = 356884472;
       var DATA_PARTS = [];
-      for (var pIdx = 0; pIdx < 88; pIdx++) {
+      for (var pIdx = 0; pIdx < 73; pIdx++) {
         var suffix = pIdx < 10 ? "00" + pIdx : (pIdx < 100 ? "0" + pIdx : String(pIdx));
         DATA_PARTS.push({ url: buildUrl + "/WebGL.data.part" + suffix, bytes: 4194304 });
       }
-      DATA_PARTS.push({ url: buildUrl + "/WebGL.data.part088", bytes: 570146 });
-      var TOTAL_GZ_BYTES = 369668898;
+      DATA_PARTS.push({ url: buildUrl + "/WebGL.data.part073", bytes: 2259375 });
+      var TOTAL_GZ_BYTES = 308443567;
 
       function showError(msg) {
         errorBox.style.display = "block";

@@ -1,0 +1,17 @@
+{
+  "adsReliefMultiplier": 0.165,
+  "adsFieldOfView": 42.0,
+  "adsLensShiftX": 0.0,
+  "adsLensShiftY": 0.0,
+  "turntableFov": 36.0,
+  "shopCameraOffset": { "x": 0.22, "y": 0.20, "z": -2.18 },
+  "shopLookOffset": { "x": -0.08, "y": -0.04, "z": 0.0 },
+  "lobbyCameraOffset": { "x": 0.0, "y": 0.14, "z": -2.02 },
+  "lobbyLookOffset": { "x": 0.0, "y": -0.055, "z": 0.0 },
+  "keyLightIntensity": 2.8,
+  "rimLightIntensity": 1.15,
+  "fillLightIntensity": 2.55,
+  "bounceLightIntensity": 1.45,
+  "reflectionProbeIntensity": 0.55,
+  "ambientIntensity": 1.22
+}

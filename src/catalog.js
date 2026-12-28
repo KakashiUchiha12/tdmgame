@@ -1,7 +1,7 @@
 'use strict';
 
 const MAX_UPGRADE_TIER = 5;
-const UPGRADE_TIER_COSTS = [150, 250, 400, 600, 850];
+const UPGRADE_TIER_COSTS = [400, 900, 1800, 3200, 5000];
 const UPGRADE_STATS = ['damage', 'mag', 'reload', 'recoil', 'ads'];
 
 const WEAPONS = [
@@ -657,18 +657,18 @@ const OP_ACCESSORIES = [
 
 const DAILY_CHALLENGE_POOL = {
   combat: [
-    { key: 'kills_10', title: 'Frontline Eliminator', description: 'Score 10 eliminations in matches', metric: 'kills', target: 10, rewardXp: 250, rewardCredits: 180 },
-    { key: 'kills_15', title: 'Apex Hunter', description: 'Score 15 eliminations across any mode', metric: 'kills', target: 15, rewardXp: 340, rewardCredits: 240 },
-    { key: 'headshots_4', title: 'Surgical Precision', description: 'Land 4 headshots on enemy combatants', metric: 'headshots', target: 4, rewardXp: 300, rewardCredits: 220 }
+    { key: 'kills_10', title: 'Frontline Eliminator', description: 'Score 10 eliminations in matches', metric: 'kills', target: 10, rewardXp: 250, rewardCredits: 60 },
+    { key: 'kills_15', title: 'Apex Hunter', description: 'Score 15 eliminations across any mode', metric: 'kills', target: 15, rewardXp: 340, rewardCredits: 80 },
+    { key: 'headshots_4', title: 'Surgical Precision', description: 'Land 4 headshots on enemy combatants', metric: 'headshots', target: 4, rewardXp: 300, rewardCredits: 70 }
   ],
   dedication: [
-    { key: 'matches_2', title: 'Combat Deployment', description: 'Complete 2 matches in any game mode', metric: 'matches', target: 2, rewardXp: 220, rewardCredits: 160 },
-    { key: 'matches_1', title: 'Rapid Sortie', description: 'Complete 1 full combat match', metric: 'matches', target: 1, rewardXp: 160, rewardCredits: 120 },
+    { key: 'matches_2', title: 'Combat Deployment', description: 'Complete 2 matches in any game mode', metric: 'matches', target: 2, rewardXp: 220, rewardCredits: 50 },
+    { key: 'matches_1', title: 'Rapid Sortie', description: 'Complete 1 full combat match', metric: 'matches', target: 1, rewardXp: 160, rewardCredits: 40 },
     { key: 'headshots_3', title: 'Deadeye Drill', description: 'Score 3 precision headshots', metric: 'headshots', target: 3, rewardXp: 240, rewardCredits: 180 }
   ],
   objective: [
-    { key: 'wins_1', title: 'Mission Victory', description: 'Win 1 match in any competitive mode', metric: 'wins', target: 1, rewardXp: 320, rewardCredits: 250 },
-    { key: 'ctf_1', title: 'Flag Runner', description: 'Capture 1 enemy flag or win a match', metric: 'wins', target: 1, rewardXp: 320, rewardCredits: 250 },
+    { key: 'wins_1', title: 'Mission Victory', description: 'Win 1 match in any competitive mode', metric: 'wins', target: 1, rewardXp: 320, rewardCredits: 80 },
+    { key: 'ctf_1', title: 'Flag Runner', description: 'Capture 1 enemy flag or win a match', metric: 'wins', target: 1, rewardXp: 320, rewardCredits: 80 },
     { key: 'kills_20', title: 'Wasteland Sweep', description: 'Eliminate 20 hostiles across deployments', metric: 'kills', target: 20, rewardXp: 400, rewardCredits: 300 }
   ]
 };
@@ -821,7 +821,44 @@ function normalizeMatchMode(raw) {
   return null;
 }
 
+// Mirrors Assets/FPSGame/Scripts/Backend/Progression.cs; change both together.
+const SHOP_LEVEL = 3;
+const RANK_LEVELS = [1, 2, 3, 4, 6, 8, 10, 12, 15, 18, 21, 24, 28, 34, 45];
+const UPGRADE_TIER_LEVELS = [3, 7, 12, 18, 25];
+
+function rankIndex(level) {
+  let i = RANK_LEVELS.length - 1;
+  while (i > 0 && level < RANK_LEVELS[i]) i--;
+  return i;
+}
+
+function rankUpBonus(fromLevel, toLevel) {
+  let bonus = 0;
+  for (let i = rankIndex(fromLevel) + 1; i <= rankIndex(toLevel); i++) bonus += i * 100;
+  return bonus;
+}
+
+const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.floor(v)));
+
+for (const list of [WEAPONS, SKINS, PERKS, SIGHTS, MUZZLES, FOREGRIPS, TACTICALS, MAGAZINES, STOCKS, RETICLES, OPERATORS, OP_HEADGEAR, OP_VESTS, OP_CLOTHING, OP_BOOTS, OP_ACCESSORIES]) {
+  for (const item of list) {
+    const base = item.price || 0;
+    if (base <= 0 || item.isStarter) {
+      item.requiredLevel = 1;
+      continue;
+    }
+    if (item.itemType === 'weapon') item.requiredLevel = clampInt(3 + (base - 480) / 70, 3, 28);
+    else if (item.itemType === 'sight') item.requiredLevel = clampInt(3 + (base - 90) / 20, 3, 22);
+    else if (item.itemType === 'operator') item.requiredLevel = clampInt(base / 60, 5, 25);
+    else item.requiredLevel = clampInt(3 + base / 90, 3, 24);
+    item.price = item.itemType === 'weapon' ? Math.floor((base * 5) / 50 + 0.5) * 50 : base * 4;
+  }
+}
+
 module.exports = {
+  SHOP_LEVEL,
+  UPGRADE_TIER_LEVELS,
+  rankUpBonus,
   MAX_UPGRADE_TIER,
   UPGRADE_TIER_COSTS,
   UPGRADE_STATS,

@@ -10,6 +10,9 @@ const {
   MAX_UPGRADE_TIER,
   UPGRADE_STATS,
   levelForXp,
+  SHOP_LEVEL,
+  UPGRADE_TIER_LEVELS,
+  rankUpBonus,
   getUpgradeCost,
   getItem,
   getCatalogResponse,
@@ -329,24 +332,24 @@ function computeMatchRewards({ mode, teamWon, brPlacement, kills, headshots, ass
   const safeFieldCash = Math.min(maxFieldCash, Math.max(0, lootCashCollected) + Math.max(0, bonusCashEarned));
   const safeKioskSpent = Math.max(0, Math.min(20000, kioskCashSpent));
 
-  let creditsEarned = kills * 50 + headshots * 25 + assists * 20 + ctfCaptures * 150 + highestWave * 25 + safeFieldCash;
+  let creditsEarned = kills * 8 + headshots * 4 + assists * 3 + ctfCaptures * 25 + highestWave * 5
+    + Math.floor(Math.max(0, safeFieldCash - safeKioskSpent) / 10);
 
   if (teamWon) {
     xpEarned += 120;
-    creditsEarned += 200;
+    creditsEarned += 40;
   }
 
   if (mode === 'BattleRoyale' && brPlacement > 0) {
     if (brPlacement === 1) {
       xpEarned += 250;
-      creditsEarned += 400;
+      creditsEarned += 100;
     } else if (brPlacement <= 10) {
       xpEarned += 100;
-      creditsEarned += 150;
+      creditsEarned += 30;
     }
   }
 
-  creditsEarned = Math.max(0, creditsEarned - safeKioskSpent);
   return { xpEarned, creditsEarned };
 }
 
@@ -944,6 +947,10 @@ function createAppServer(configOverrides = {}) {
         if (list.includes(item.itemId)) {
           throw new HttpError(409, `Item '${item.itemId}' is already unlocked`, 'ALREADY_UNLOCKED');
         }
+        const neededLevel = Math.max(SHOP_LEVEL, item.requiredLevel || 1);
+        if (levelForXp(user.xp) < neededLevel) {
+          throw new HttpError(403, `Requires level ${neededLevel}`, 'RANK_LOCKED');
+        }
         if (user.credits < item.price) {
           throw new HttpError(400, `Insufficient credits (need ${item.price}, have ${user.credits})`, 'INSUFFICIENT_CREDITS');
         }
@@ -993,6 +1000,10 @@ function createAppServer(configOverrides = {}) {
           throw new HttpError(400, `Weapon '${weaponId}' stat '${stat}' is already at max tier ${MAX_UPGRADE_TIER}`, 'MAX_TIER_REACHED');
         }
 
+        const neededLevel = UPGRADE_TIER_LEVELS[currentTier];
+        if (levelForXp(user.xp) < neededLevel) {
+          throw new HttpError(403, `Requires level ${neededLevel}`, 'RANK_LOCKED');
+        }
         const cost = getUpgradeCost(currentTier);
         if (user.credits < cost) {
           throw new HttpError(400, `Insufficient credits for tier ${currentTier + 1} upgrade (need ${cost}, have ${user.credits})`, 'INSUFFICIENT_CREDITS');
@@ -1251,7 +1262,8 @@ function createAppServer(configOverrides = {}) {
         const previousLevel = levelForXp(user.xp);
         user.xp += xpEarned;
         user.level = levelForXp(user.xp);
-        user.credits += creditsEarned;
+        const earnedWithRank = creditsEarned + rankUpBonus(previousLevel, user.level);
+        user.credits += earnedWithRank;
 
         user.stats.kills += kills;
         user.stats.deaths += deaths;
@@ -1300,7 +1312,7 @@ function createAppServer(configOverrides = {}) {
           headshots,
           score,
           xpEarned,
-          creditsEarned,
+          creditsEarned: earnedWithRank,
           durationSec
         };
 
@@ -1315,7 +1327,7 @@ function createAppServer(configOverrides = {}) {
           matchEntry,
           reward: {
             xpEarned,
-            creditsEarned,
+            creditsEarned: earnedWithRank,
             previousLevel,
             newLevel: user.level,
             leveledUp: user.level > previousLevel

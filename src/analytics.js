@@ -784,6 +784,8 @@ class AnalyticsStore {
     let totalDurationSec = 0;
 
     const regByDay = {};
+    const guestByDay = {};
+    const retroMatchesByDay = {};
     const retroMaps = {};
     const retroModes = {};
     const retroMatches = [];
@@ -807,6 +809,8 @@ class AnalyticsStore {
           if (cDay === todayKey) newRegToday++;
           if (ageMs <= 7 * msDay) newReg7d++;
           if (ageMs <= 30 * msDay) newReg30d++;
+        } else {
+          guestByDay[cDay] = (guestByDay[cDay] || 0) + 1;
         }
       }
 
@@ -835,6 +839,11 @@ class AnalyticsStore {
           totalDurationSec += Number(m.durationSec || 0);
           const mMap = normalizeMapName(m.mapId);
           const mMode = cleanStr(m.mode, 'TeamDeathmatch', 32);
+          const mTs = Date.parse(m.timestamp || '');
+          if (Number.isFinite(mTs)) {
+            const mDay = utcDayKey(new Date(mTs));
+            retroMatchesByDay[mDay] = (retroMatchesByDay[mDay] || 0) + 1;
+          }
           retroMaps[mMap] = (retroMaps[mMap] || 0) + 1;
           retroModes[mMode] = (retroModes[mMode] || 0) + 1;
           retroMatches.push({
@@ -877,9 +886,10 @@ class AnalyticsStore {
       const unique = Number(b.uniqueVisitors || 0);
       const loads = Number(b.webglLoads || 0);
       const starts = Number(b.matchesStarted || 0);
-      const completions = Number(b.matchesCompleted || 0);
+      const completions = Math.max(Number(b.matchesCompleted || 0), retroMatchesByDay[key] || 0);
       const plays = Math.max(starts, completions);
       const regs = Math.max(Number(b.registrations || 0), regByDay[key] || 0);
+      const newAccounts = regs + (guestByDay[key] || 0);
 
       if (i === 0) {
         visitsToday = visits;
@@ -902,6 +912,7 @@ class AnalyticsStore {
         matchesCompleted: completions,
         plays,
         registrations: regs,
+        newAccounts,
         peakConcurrent: Number(b.peakConcurrent || 0)
       });
     }

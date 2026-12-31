@@ -910,9 +910,10 @@ function renderAdminDashboardHtml() {
       colorA = '#d89b3c'; colorB = '#48a9c8';
       labelA = 'Game Plays'; labelB = 'Completed';
     } else if (metric === 'registrations') {
-      valsA = series.map(function (d) { return d.registrations; });
-      colorA = '#34c77b';
-      labelA = 'New Registered Users';
+      valsA = series.map(function (d) { return d.newAccounts != null ? d.newAccounts : d.registrations; });
+      valsB = series.map(function (d) { return d.registrations; });
+      colorA = '#7c8ce6'; colorB = '#34c77b';
+      labelA = 'New Accounts (All)'; labelB = 'Registered Only';
     } else {
       valsA = series.map(function (d) { return d.peakConcurrent; });
       colorA = '#e07a3b';

@@ -170,7 +170,7 @@
       var retryBtn = document.querySelector("#retry-btn");
       var fsBtn = document.querySelector("#fullscreen-btn");
 
-      var BUILD_VERSION = "2.2.20";
+      var BUILD_VERSION = "2.2.21";
       var TELEMETRY_API = "https://tdmgame-production.up.railway.app";
       var CACHE_NAME = "apex-protocol-gh-" + BUILD_VERSION;
       var IS_LOCAL = (location.hostname === "127.0.0.1" || location.hostname === "localhost");
@@ -214,20 +214,20 @@
           sendTelemetry("/api/telemetry/heartbeat", { state: _teleState });
         }
       }, 30000);
-      var CDN_BASE = IS_LOCAL ? "" : "https://cdn.jsdelivr.net/gh/KakashiUchiha12/tdmgame@03b7106/";
+      var CDN_BASE = IS_LOCAL ? "" : "https://cdn.jsdelivr.net/gh/KakashiUchiha12/tdmgame@7625eb6/";
       var PART0_MASK_BYTES = 64;
       var PART0_MASK_KEY = 0x5A;
       var buildUrl = "Build";
       var cdnBuildUrl = CDN_BASE + "Build";
       var loaderUrl = cdnBuildUrl + "/WebGL.loader.js";
-      var RAW_DATA_BYTES = 339345552;
+      var RAW_DATA_BYTES = 339347675;
       var DATA_PARTS = [];
       for (var pIdx = 0; pIdx < 69; pIdx++) {
         var suffix = pIdx < 10 ? "00" + pIdx : (pIdx < 100 ? "0" + pIdx : String(pIdx));
         DATA_PARTS.push({ url: buildUrl + "/WebGL.data.part" + suffix, bytes: 4194304 });
       }
-      DATA_PARTS.push({ url: buildUrl + "/WebGL.data.part069", bytes: 2939531 });
-      var TOTAL_GZ_BYTES = 292346507;
+      DATA_PARTS.push({ url: buildUrl + "/WebGL.data.part069", bytes: 2958133 });
+      var TOTAL_GZ_BYTES = 292365109;
 
       function showError(msg) {
         errorBox.style.display = "block";

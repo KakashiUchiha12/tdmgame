@@ -578,6 +578,7 @@ function renderAdminDashboardHtml() {
             <tr>
               <th>Operator</th>
               <th>Status</th>
+              <th>Country</th>
               <th>Platform</th>
               <th>Map / Mode</th>
               <th>Room</th>
@@ -596,6 +597,23 @@ function renderAdminDashboardHtml() {
       </div>
       <div id="mp-rooms-strip" style="margin-bottom:10px;"></div>
       <div class="event-feed" id="event-feed"></div>
+    </div>
+  </section>
+
+  <section class="grid-2-eq">
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">Top Countries</div>
+        <div class="panel-meta">Live GeoIP (no raw IPs stored)</div>
+      </div>
+      <div class="bar-list" id="countries-bars"></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">Top Cities</div>
+        <div class="panel-meta">Real human traffic</div>
+      </div>
+      <div class="bar-list" id="cities-bars"></div>
     </div>
   </section>
 
@@ -626,13 +644,15 @@ function renderAdminDashboardHtml() {
     <div class="toolbar">
       <div class="tabs" id="user-filter-tabs">
         <button class="tab active" data-filter="all">All</button>
+        <button class="tab" data-filter="played">Played (1+)</button>
         <button class="tab" data-filter="registered">Registered</button>
         <button class="tab" data-filter="google">Google</button>
         <button class="tab" data-filter="password">Password</button>
         <button class="tab" data-filter="guests">Guests</button>
+        <button class="tab" data-filter="zero_match_guests">0-Match Guests</button>
         <button class="tab" data-filter="online">Online Now</button>
       </div>
-      <input type="text" id="user-search" placeholder="Search callsign, username, email...">
+      <input type="text" id="user-search" placeholder="Search callsign, email, country, city...">
       <select id="user-sort">
         <option value="lastActive">Sort: Recently Active</option>
         <option value="newest">Sort: Newest Registered</option>
@@ -641,6 +661,7 @@ function renderAdminDashboardHtml() {
         <option value="kills">Sort: Most Kills</option>
         <option value="credits">Sort: Most Credits</option>
       </select>
+      <button class="btn btn-sm btn-danger" id="purge-guests-btn" title="Delete empty 0-match, 0-XP, 0-kill auto-generated guest accounts">Purge 0-Match Guests</button>
     </div>
     <div class="table-wrap">
       <table>
@@ -648,6 +669,7 @@ function renderAdminDashboardHtml() {
           <tr>
             <th>Operator</th>
             <th>Account / Email</th>
+            <th>Location</th>
             <th>Auth</th>
             <th>Lvl</th>
             <th>Matches</th>
@@ -713,6 +735,22 @@ function renderAdminDashboardHtml() {
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function countryFlag(code) {
+    var c = String(code || '').trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(c)) return '';
+    try {
+      return String.fromCodePoint(0x1F1E6 + (c.charCodeAt(0) - 65), 0x1F1E6 + (c.charCodeAt(1) - 65));
+    } catch (e) { return c; }
+  }
+
+  function fmtLoc(country, code, city) {
+    if (!code && !country) return '—';
+    var flag = countryFlag(code);
+    if (city && code) return (flag ? flag + ' ' : '') + city + ', ' + code;
+    if (country && code) return (flag ? flag + ' ' : '') + country;
+    return (flag ? flag + ' ' : '') + (country || code);
   }
 
   function fmtNum(n) {
@@ -838,7 +876,7 @@ function renderAdminDashboardHtml() {
         accent: 'var(--cyan)',
         label: 'Page Visits',
         value: fmtNum(k.pageVisitsTotal),
-        sub: '<b>' + fmtNum(k.pageVisitsToday) + '</b> today · <b>' + fmtNum(k.uniqueVisitorsTotal) + '</b> unique (' + fmtNum(k.uniqueVisitorsToday) + ' today)'
+        sub: '<b>' + fmtNum(k.pageVisitsToday) + '</b> today · <b>' + fmtNum(k.uniqueVisitorsTotal) + '</b> unique · ' + fmtNum(k.botsFilteredTotal) + ' bots blocked'
       },
       {
         accent: '#e07a3b',
@@ -848,9 +886,9 @@ function renderAdminDashboardHtml() {
       },
       {
         accent: '#7c8ce6',
-        label: 'Total Accounts',
-        value: fmtNum(k.totalAccounts),
-        sub: '<b>' + fmtNum(k.guestUsers) + '</b> guests · DAU <b>' + fmtNum(k.dau) + '</b> · WAU <b>' + fmtNum(k.wau) + '</b>'
+        label: 'Real Players (1+ Match)',
+        value: fmtNum(k.playedAccounts),
+        sub: 'of <b>' + fmtNum(k.totalAccounts) + '</b> accounts · <b>' + fmtNum(k.zeroMatchGuests) + '</b> empty guests · WAU <b>' + fmtNum(k.wau) + '</b>'
       },
       {
         accent: 'var(--red)',
@@ -885,8 +923,16 @@ function renderAdminDashboardHtml() {
     renderHourlyChart(ov.hourlySeries || []);
     renderLivePresence(ov.presence || {}, ov.rooms || []);
     renderEventFeed(ov.recentEvents || []);
+    renderBars('countries-bars', (ov.breakdowns && ov.breakdowns.countries) || [], 'count', 'green');
+    renderBars('cities-bars', (ov.breakdowns && ov.breakdowns.cities) || [], 'count', 'cyan');
     renderBars('maps-bars', (ov.breakdowns && ov.breakdowns.maps) || [], 'plays', '');
     renderBars('modes-bars', (ov.breakdowns && ov.breakdowns.modes) || [], 'plays', 'cyan');
+    var purgeBtn = $('purge-guests-btn');
+    if (purgeBtn) {
+      var zc = Number(k.zeroMatchGuests || 0);
+      purgeBtn.textContent = 'Purge 0-Match Guests (' + fmtNum(zc) + ')';
+      purgeBtn.disabled = zc <= 0;
+    }
 
     var platItems = ((ov.breakdowns && ov.breakdowns.platforms) || []).map(function (x) { return { name: x.name, count: x.count }; });
     var brItems = ((ov.breakdowns && ov.breakdowns.browsers) || []).slice(0, 4).map(function (x) { return { name: 'Browser: ' + x.name, count: x.count }; });
@@ -988,7 +1034,7 @@ function renderAdminDashboardHtml() {
     $('rooms-meta').textContent = fmtNum(rooms.length) + ' live MP room' + (rooms.length === 1 ? '' : 's') + ' · ' + fmtNum(presence.wsPeerCount || 0) + ' WS peers';
 
     if (sessions.length === 0) {
-      $('live-sessions-body').innerHTML = '<tr><td colspan="6" class="empty-state">No players currently online. Open the game or WebGL page to see live presence immediately.</td></tr>';
+      $('live-sessions-body').innerHTML = '<tr><td colspan="7" class="empty-state">No players currently online. Open the game or WebGL page to see live presence immediately.</td></tr>';
     } else {
       $('live-sessions-body').innerHTML = sessions.map(function (s) {
         var stClass = s.state === 'in_match' ? 'green' : (s.state === 'lobby' ? 'cyan' : (s.state === 'loading' ? 'amber' : ''));
@@ -997,6 +1043,7 @@ function renderAdminDashboardHtml() {
         return '<tr>' +
           '<td><b>' + esc(s.callsign) + '</b> ' + (s.isGuest ? '<span class="badge">GUEST</span>' : '<span class="badge amber">REG</span>') + '</td>' +
           '<td><span class="badge ' + stClass + '">' + esc(stLabel) + '</span></td>' +
+          '<td>' + esc(fmtLoc(s.country, s.countryCode, s.city)) + '</td>' +
           '<td class="mono">' + esc(s.platform) + '</td>' +
           '<td>' + esc(mapMode) + '</td>' +
           '<td class="mono">' + esc(s.roomCode || '—') + '</td>' +
@@ -1053,7 +1100,7 @@ function renderAdminDashboardHtml() {
     var list = data.users || [];
     $('users-count-meta').textContent = fmtNum(data.totalMatched || list.length) + ' matching player' + ((data.totalMatched || 0) === 1 ? '' : 's');
     if (!list.length) {
-      $('users-body').innerHTML = '<tr><td colspan="10" class="empty-state">No matching players found.</td></tr>';
+      $('users-body').innerHTML = '<tr><td colspan="11" class="empty-state">No matching players found.</td></tr>';
       return;
     }
     $('users-body').innerHTML = list.map(function (u) {
@@ -1064,6 +1111,7 @@ function renderAdminDashboardHtml() {
       return '<tr>' +
         '<td>' + onlineDot + '<b>' + esc(u.callsign) + '</b></td>' +
         '<td class="mono" style="color:var(--muted)">' + esc(acct) + '</td>' +
+        '<td>' + esc(fmtLoc(u.country, u.countryCode, u.city)) + '</td>' +
         '<td>' + authBadge + '</td>' +
         '<td class="mono">' + fmtNum(u.level) + '</td>' +
         '<td class="mono">' + fmtNum(u.matchesPlayed) + '</td>' +
@@ -1106,6 +1154,7 @@ function renderAdminDashboardHtml() {
       '<span>DB <b>' + esc(kb(h.dbBytes)) + '</b></span>' +
       '<span>ANALYTICS <b>' + esc(kb(h.analyticsBytes)) + '</b></span>' +
       '<span>API REQS <b>' + fmtNum(h.apiRequestsSinceBoot) + '</b></span>' +
+      '<span>BOTS BLOCKED <b>' + fmtNum(k.botsFilteredTotal) + '</b></span>' +
       '<span>WS PEERS <b>' + fmtNum(k.wsPeersNow) + '</b></span>';
   }
 
@@ -1181,6 +1230,36 @@ function renderAdminDashboardHtml() {
   $('user-sort').onchange = function () {
     state.userSort = this.value;
     loadUsers();
+  };
+
+  $('purge-guests-btn').onclick = async function () {
+    var btn = this;
+    try {
+      var preview = await api('/api/admin/users/purge-zero-match-guests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: true })
+      });
+      var count = Number(preview.wouldPurgeCount || 0);
+      if (count <= 0) {
+        alert('No empty 0-match guest accounts to purge.');
+        return;
+      }
+      if (!confirm('Permanently delete ' + count + ' empty guest account(s) with 0 matches, 0 kills, and 0 XP? Registered accounts and anyone who played at least 1 match will NOT be touched.')) {
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = 'Purging...';
+      var res = await api('/api/admin/users/purge-zero-match-guests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: false })
+      });
+      alert('Purged ' + res.purgedCount + ' empty guest account(s). ' + res.remainingAccounts + ' account(s) remaining.');
+      await refreshAll();
+    } catch (err) {
+      alert('Purge failed: ' + (err.message || 'error'));
+    }
   };
 
   // Boot check

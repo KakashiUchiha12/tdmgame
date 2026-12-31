@@ -61,6 +61,12 @@ class AtomicJsonWalDb {
             if (entry && entry.op === 'put_user' && entry.user && entry.user.userId) {
               this._applyUserInMemory(entry.user);
               replayed++;
+            } else if (entry && entry.op === 'delete_users' && Array.isArray(entry.userIds)) {
+              for (const uid of entry.userIds) {
+                delete this.state.users[uid];
+              }
+              this._rebuildIndexesInMemory();
+              replayed++;
             }
           } catch {
             // Ignore incomplete trailing WAL line from hard crash
@@ -132,6 +138,18 @@ class AtomicJsonWalDb {
     return next;
   }
 
+  _rebuildIndexesInMemory() {
+    this.state.usernameIndex = {};
+    this.state.deviceIndex = {};
+    this.state.googleIndex = {};
+    for (const u of Object.values(this.state.users)) {
+      if (!u || !u.userId) continue;
+      if (u.username) this.state.usernameIndex[u.username] = u.userId;
+      if (u.deviceId) this.state.deviceIndex[u.deviceId] = u.userId;
+      if (u.googleSub) this.state.googleIndex[u.googleSub] = u.userId;
+    }
+  }
+
   commitUser(user) {
     user.updatedAt = new Date().toISOString();
     this._appendWalSync({ op: 'put_user', ts: user.updatedAt, user });
@@ -139,6 +157,24 @@ class AtomicJsonWalDb {
     this._flushSnapshotSync();
     this._truncateWalSync();
     return user;
+  }
+
+  deleteUsers(predicate) {
+    const toRemove = [];
+    for (const user of Object.values(this.state.users)) {
+      if (user && user.userId && predicate(user)) {
+        toRemove.push(user.userId);
+      }
+    }
+    if (toRemove.length === 0) return [];
+    this._appendWalSync({ op: 'delete_users', ts: new Date().toISOString(), userIds: toRemove });
+    for (const uid of toRemove) {
+      delete this.state.users[uid];
+    }
+    this._rebuildIndexesInMemory();
+    this._flushSnapshotSync();
+    this._truncateWalSync();
+    return toRemove;
   }
 
   getUserById(userId) {

@@ -480,7 +480,7 @@ function createAppServer(configOverrides = {}) {
     configOverrides.webRoot || process.env.WEB_ROOT || path.resolve(__dirname, '../../Builds/WebGL')
   );
   const db = new AtomicJsonWalDb(config);
-  const analytics = new AnalyticsStore(config);
+  const analytics = new AnalyticsStore(config, { geoResolver: configOverrides.geoResolver });
   const wsRelay = createWsRelay({
     onEvent: (evt) => analytics.recordRelayEvent(evt)
   });
@@ -655,6 +655,43 @@ function createAppServer(configOverrides = {}) {
       return sendJson(res, 200, { ok: true, ...data });
     }
 
+    if (method === 'POST' && pathname === '/api/admin/users/purge-zero-match-guests') {
+      requireAdmin(req);
+      const body = await readJsonBody(req, 8 * 1024);
+      const dryRun = Boolean(body && body.dryRun);
+      const isEmptyTestGuest = (u) => {
+        const st = u.stats || {};
+        return Boolean(u.isGuest)
+          && !u.username
+          && !u.googleSub
+          && !u.email
+          && Number(st.matchesPlayed || 0) === 0
+          && Number(st.kills || 0) === 0
+          && Number(u.xp || 0) === 0;
+      };
+
+      if (dryRun) {
+        const matchCount = db.listUsers().filter(isEmptyTestGuest).length;
+        return sendJson(res, 200, {
+          ok: true,
+          dryRun: true,
+          wouldPurgeCount: matchCount,
+          totalAccounts: db.listUsers().length
+        });
+      }
+
+      const removedIds = await db.runTransaction(() => db.deleteUsers(isEmptyTestGuest));
+      if (removedIds.length > 0) {
+        analytics.recordAdminPurge(removedIds.length);
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        dryRun: false,
+        purgedCount: removedIds.length,
+        remainingAccounts: db.listUsers().length
+      });
+    }
+
     if (method === 'GET' && pathname === '/api/admin/export') {
       requireAdmin(req);
       const snapshot = analytics.buildDashboardSnapshot({ db, wsRelay, startedAt, config });
@@ -670,22 +707,22 @@ function createAppServer(configOverrides = {}) {
     // ---- Lightweight Public Game & WebGL Telemetry Endpoints ----
     if (method === 'POST' && pathname === '/api/telemetry/visit') {
       const body = await readJsonBody(req, 16 * 1024);
-      analytics.recordPageVisit(body, req);
-      return sendJson(res, 200, { ok: true });
+      const r = analytics.recordPageVisit(body, req);
+      return sendJson(res, 200, { ok: true, filtered: Boolean(r && r.filtered) });
     }
 
     if (method === 'POST' && pathname === '/api/telemetry/heartbeat') {
       const body = await readJsonBody(req, 16 * 1024);
       const authUser = optionalAuthUser(req, body.token);
-      analytics.recordHeartbeat(body, authUser, req);
-      return sendJson(res, 200, { ok: true });
+      const r = analytics.recordHeartbeat(body, authUser, req);
+      return sendJson(res, 200, { ok: true, filtered: Boolean(r && r.filtered) });
     }
 
     if (method === 'POST' && pathname === '/api/telemetry/event') {
       const body = await readJsonBody(req, 16 * 1024);
       const authUser = optionalAuthUser(req, body.token);
-      analytics.recordClientEvent(body, authUser, req);
-      return sendJson(res, 200, { ok: true });
+      const r = analytics.recordClientEvent(body, authUser, req);
+      return sendJson(res, 200, { ok: true, filtered: Boolean(r && r.filtered) });
     }
 
     if (method === 'GET' && (pathname === '/health' || pathname === '/api/health')) {

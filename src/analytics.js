@@ -2,17 +2,114 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
 const { URL } = require('node:url');
 const { levelForXp } = require('./catalog');
 
 const HEARTBEAT_TTL_MS = 85 * 1000;
 const PASSIVE_API_TTL_MS = 180 * 1000;
+const GEO_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_GEO_CACHE = 2000;
 const MAX_DAILY_RETENTION = 90;
 const MAX_HOURLY_RETENTION = 48;
 const MAX_RECENT_EVENTS = 80;
 const MAX_RECENT_MATCHES = 50;
 const MAX_TRACKED_VISITORS_ALL_TIME = 25000;
 const MAX_TRACKED_VISITORS_PER_DAY = 5000;
+const MAX_USER_GEO_ENTRIES = 5000;
+
+const BOT_UA_REGEX = /(googlebot|bingbot|bingpreview|slurp|duckduckbot|baiduspider|yandex|sogou|exabot|facebot|facebookexternalhit|ia_archiver|twitterbot|discordbot|telegrambot|whatsapp|applebot|petalbot|semrushbot|ahrefsbot|mj12bot|dotbot|bytespider|gptbot|claudebot|anthropic-ai|ccbot|headlesschrome|phantomjs|playwright|puppeteer|selenium|webdriver|lighthouse|uptimerobot|pingdom|statuscake|datadog|newrelic|site24x7|check_http|kube-probe|railway-health|curl\/|wget\/|python-requests|python-urllib|httpx|aiohttp|go-http-client|java\/|okhttp|apache-httpclient|scrapy|libwww-perl|censys|shodan|zgrab|masscan|nuclei|nmap)/i;
+
+function isBotUserAgent(uaRaw) {
+  const ua = String(uaRaw || '').trim();
+  if (!ua) return false;
+  const lower = ua.toLowerCase();
+  // Never classify legitimate Unity desktop/mobile game clients as web bots
+  if (lower.includes('unityplayer') || lower.includes('unitywebrequest')) return false;
+  return BOT_UA_REGEX.test(ua);
+}
+
+function extractClientIp(req) {
+  if (!req) return '';
+  const fwd = String((req.headers && req.headers['x-forwarded-for']) || '').split(',')[0].trim();
+  let ip = fwd || String((req.headers && req.headers['cf-connecting-ip']) || '').trim() || (req.socket && req.socket.remoteAddress) || '';
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+  return ip.trim();
+}
+
+function isPublicIp(ip) {
+  if (!ip || ip === '::1' || ip === 'localhost') return false;
+  if (/^(127\.|10\.|0\.|169\.254\.|192\.168\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(ip)) return false;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return false;
+  if (/^(fc|fd|fe80:)/i.test(ip)) return false;
+  return /^[0-9a-fA-F:.]{3,45}$/.test(ip);
+}
+
+function extractHeaderGeo(req) {
+  if (!req || !req.headers) return null;
+  const h = req.headers;
+  const rawCode = String(h['cf-ipcountry'] || h['x-vercel-ip-country'] || h['x-railway-geo-country'] || h['x-country-code'] || '').trim().toUpperCase();
+  if (!rawCode || rawCode === 'XX' || rawCode === 'T1' || rawCode.length !== 2) return null;
+  const city = cleanStr(h['cf-ipcity'] || h['x-vercel-ip-city'] || h['x-railway-geo-city'] || '', '', 48);
+  let country = rawCode;
+  try {
+    if (typeof Intl !== 'undefined' && Intl.DisplayNames) {
+      const dn = new Intl.DisplayNames(['en'], { type: 'region' });
+      country = dn.of(rawCode) || rawCode;
+    }
+  } catch {
+    country = rawCode;
+  }
+  return { country, countryCode: rawCode, city };
+}
+
+function fetchJsonTimeout(urlString, timeoutMs = 3500) {
+  return new Promise((resolve, reject) => {
+    const client = urlString.startsWith('https://') ? https : http;
+    const req = client.get(urlString, { headers: { Accept: 'application/json', 'User-Agent': 'ApexProtocol-Ops/1.0' } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+    req.setTimeout(timeoutMs, () => req.destroy(new Error('GeoIP timeout')));
+    req.on('error', reject);
+  });
+}
+
+async function defaultResolveGeoIp(ip) {
+  try {
+    const d = await fetchJsonTimeout(`https://ipwho.is/${encodeURIComponent(ip)}`, 3500);
+    if (d && d.success !== false && d.country_code) {
+      return {
+        country: cleanStr(d.country, d.country_code, 48),
+        countryCode: cleanStr(d.country_code, '', 4).toUpperCase(),
+        city: cleanStr(d.city || d.region, '', 48)
+      };
+    }
+  } catch {
+    // Fallback to ip-api.com
+  }
+  try {
+    const d2 = await fetchJsonTimeout(`http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,country,countryCode,city`, 3500);
+    if (d2 && d2.status === 'success' && d2.countryCode) {
+      return {
+        country: cleanStr(d2.country, d2.countryCode, 48),
+        countryCode: cleanStr(d2.countryCode, '', 4).toUpperCase(),
+        city: cleanStr(d2.city, '', 48)
+      };
+    }
+  } catch {
+    // Ignore transient geo lookup error
+  }
+  return null;
+}
 
 function utcDayKey(date = new Date()) {
   return date.toISOString().slice(0, 10);
@@ -114,16 +211,20 @@ function normalizeMapName(rawMap) {
 }
 
 class AnalyticsStore {
-  constructor(config) {
+  constructor(config, options = {}) {
     this.filePath = config.analyticsFile;
     this.dataDir = config.dataDir;
     this.salt = config.jwtSecret || 'apex-analytics-salt';
+    this.geoResolver = typeof options.geoResolver === 'function' ? options.geoResolver : defaultResolveGeoIp;
     this.apiRequestsTotal = 0;
     this._dirty = false;
     this._flushTimer = null;
 
     // Real-time in-memory presence map: sessionKey -> session info
     this.activeSessions = new Map();
+    // In-memory privacy-safe GeoIP cache (raw IPs are never written to disk)
+    this._geoCache = new Map(); // ip -> { country, countryCode, city, resolvedAt }
+    this._geoInFlight = new Map(); // ip -> Promise
 
     // Runtime Sets mirrored from persisted arrays for O(1) unique visitor checks
     this._allVisitorsSet = new Set();
@@ -144,6 +245,7 @@ class AnalyticsStore {
       totals: {
         pageVisits: 0,
         uniqueVisitors: 0,
+        botsFiltered: 0,
         webglLoads: 0,
         webglErrors: 0,
         matchesStarted: 0,
@@ -165,8 +267,11 @@ class AnalyticsStore {
         referrers: {},
         maps: {},
         modes: {},
-        pages: {}
+        pages: {},
+        countries: {},
+        cities: {}
       },
+      userGeo: {},
       recentEvents: [],
       recentMatches: []
     };
@@ -194,8 +299,11 @@ class AnalyticsStore {
           referrers: { ...(parsed.breakdowns && parsed.breakdowns.referrers) },
           maps: { ...(parsed.breakdowns && parsed.breakdowns.maps) },
           modes: { ...(parsed.breakdowns && parsed.breakdowns.modes) },
-          pages: { ...(parsed.breakdowns && parsed.breakdowns.pages) }
+          pages: { ...(parsed.breakdowns && parsed.breakdowns.pages) },
+          countries: { ...(parsed.breakdowns && parsed.breakdowns.countries) },
+          cities: { ...(parsed.breakdowns && parsed.breakdowns.cities) }
         },
+        userGeo: (parsed.userGeo && typeof parsed.userGeo === 'object') ? parsed.userGeo : {},
         daily: parsed.daily || {},
         hourly: parsed.hourly || {},
         allVisitors: Array.isArray(parsed.allVisitors) ? parsed.allVisitors : [],
@@ -256,6 +364,7 @@ class AnalyticsStore {
       this.state.daily[dayKey] = {
         pageVisits: 0,
         uniqueVisitors: 0,
+        botsFiltered: 0,
         visitorIds: [],
         webglLoads: 0,
         webglErrors: 0,
@@ -399,8 +508,101 @@ class AnalyticsStore {
     this.apiRequestsTotal += 1;
   }
 
+  _recordFilteredBot() {
+    const day = this._ensureDay();
+    this.state.totals.botsFiltered = (this.state.totals.botsFiltered || 0) + 1;
+    day.botsFiltered = (day.botsFiltered || 0) + 1;
+    this._scheduleFlush();
+  }
+
+  _applyGeoToTargets(geo, { sessionKey = '', userId = '', countMetric = false } = {}) {
+    if (!geo || !geo.countryCode) return;
+    const countryLabel = `${geo.country} (${geo.countryCode})`;
+    if (countMetric) {
+      this._incBreakdown('countries', countryLabel);
+      if (geo.city) {
+        this._incBreakdown('cities', `${geo.city}, ${geo.countryCode}`);
+      }
+      this._scheduleFlush();
+    }
+    if (sessionKey && this.activeSessions.has(sessionKey)) {
+      const s = this.activeSessions.get(sessionKey);
+      s.country = geo.country;
+      s.countryCode = geo.countryCode;
+      s.city = geo.city || s.city || '';
+    }
+    if (userId) {
+      if (!this.state.userGeo) this.state.userGeo = {};
+      const keys = Object.keys(this.state.userGeo);
+      if (keys.length >= MAX_USER_GEO_ENTRIES && !this.state.userGeo[userId]) {
+        delete this.state.userGeo[keys[0]];
+      }
+      const prev = this.state.userGeo[userId];
+      if (!prev || prev.countryCode !== geo.countryCode || prev.city !== (geo.city || '')) {
+        this.state.userGeo[userId] = {
+          country: geo.country,
+          countryCode: geo.countryCode,
+          city: geo.city || ''
+        };
+        this._scheduleFlush();
+      }
+    }
+  }
+
+  _resolveGeoAsync(req, opts = {}) {
+    const headerGeo = extractHeaderGeo(req);
+    if (headerGeo) {
+      this._applyGeoToTargets(headerGeo, opts);
+      return;
+    }
+
+    const ip = extractClientIp(req);
+    if (!isPublicIp(ip)) return;
+
+    const now = Date.now();
+    const cached = this._geoCache.get(ip);
+    if (cached && now - cached.resolvedAt < GEO_CACHE_TTL_MS) {
+      if (cached.countryCode) {
+        this._applyGeoToTargets(cached, opts);
+      }
+      return;
+    }
+
+    let pending = this._geoInFlight.get(ip);
+    if (!pending) {
+      pending = Promise.resolve()
+        .then(() => this.geoResolver(ip))
+        .then((res) => {
+          const entry = res && res.countryCode
+            ? { country: res.country, countryCode: res.countryCode, city: res.city || '', resolvedAt: Date.now() }
+            : { country: '', countryCode: '', city: '', resolvedAt: Date.now() };
+          if (this._geoCache.size >= MAX_GEO_CACHE) {
+            const firstKey = this._geoCache.keys().next().value;
+            if (firstKey) this._geoCache.delete(firstKey);
+          }
+          this._geoCache.set(ip, entry);
+          return entry;
+        })
+        .catch(() => null)
+        .finally(() => {
+          this._geoInFlight.delete(ip);
+        });
+      this._geoInFlight.set(ip, pending);
+    }
+
+    pending.then((entry) => {
+      if (entry && entry.countryCode) {
+        this._applyGeoToTargets(entry, opts);
+      }
+    });
+  }
+
   recordPageVisit(payload = {}, req = null) {
     const ua = String((req && req.headers && req.headers['user-agent']) || payload.userAgent || '');
+    if (isBotUserAgent(ua)) {
+      this._recordFilteredBot();
+      return { filtered: true };
+    }
     const { device, browser } = parseUserAgent(ua);
     const platform = normalizePlatform(payload.platform || 'WebGL', ua);
     const referrerHost = extractReferrerHost(payload.referrer || (req && req.headers && req.headers.referer));
@@ -431,12 +633,18 @@ class AnalyticsStore {
       source: 'web'
     });
 
+    this._resolveGeoAsync(req, { sessionKey: sessionId, countMetric: true });
     this._pushEvent('visit', 'Page Visit', `${referrerHost} • ${device}/${browser}`, { platform });
     this._scheduleFlush();
+    return { filtered: false };
   }
 
   recordHeartbeat(payload = {}, authUser = null, req = null) {
     const ua = String((req && req.headers && req.headers['user-agent']) || payload.userAgent || '');
+    if (isBotUserAgent(ua)) {
+      this._recordFilteredBot();
+      return { filtered: true };
+    }
     const { device, browser } = parseUserAgent(ua);
     const platform = normalizePlatform(payload.platform, ua);
     const visitorHash = this._hashVisitor(payload.visitorId, req);
@@ -455,6 +663,7 @@ class AnalyticsStore {
       ? 'in_match'
       : (rawState === 'loading' ? 'loading' : (rawState === 'lobby' ? 'lobby' : 'menu'));
 
+    const isNewSession = !this.activeSessions.has(sessionKey);
     this.upsertSession(sessionKey, {
       userId,
       callsign: (authUser && authUser.callsign) || cleanStr(payload.callsign, userId ? 'Operator' : 'Web Visitor', 32),
@@ -469,11 +678,14 @@ class AnalyticsStore {
       version: cleanStr(payload.version, '', 24),
       source: 'heartbeat'
     });
+    this._resolveGeoAsync(req, { sessionKey, userId, countMetric: isNewSession && platform !== 'WebGL' });
+    return { filtered: false };
   }
 
   recordApiActivity(authUser, req = null, hintState = 'menu') {
     if (!authUser || !authUser.userId) return;
     const ua = String((req && req.headers && req.headers['user-agent']) || '');
+    if (isBotUserAgent(ua)) return;
     const { device, browser } = parseUserAgent(ua);
     const platform = normalizePlatform('', ua);
     const sessionKey = `u:${authUser.userId}`;
@@ -492,11 +704,13 @@ class AnalyticsStore {
       version: (existing && existing.version) || '',
       source: (existing && existing.source === 'heartbeat') ? 'heartbeat' : 'passive'
     });
+    this._resolveGeoAsync(req, { sessionKey, userId: authUser.userId, countMetric: false });
   }
 
   upsertSession(sessionKey, patch) {
     const now = Date.now();
     const prev = this.activeSessions.get(sessionKey);
+    const userGeo = patch.userId && this.state.userGeo ? this.state.userGeo[patch.userId] : null;
     const next = {
       sessionKey,
       startedAt: prev ? prev.startedAt : now,
@@ -508,6 +722,9 @@ class AnalyticsStore {
       platform: (patch.platform && patch.platform !== 'Unknown') ? patch.platform : ((prev && prev.platform) || 'Unknown'),
       device: patch.device || (prev && prev.device) || 'Desktop',
       browser: patch.browser || (prev && prev.browser) || 'Other',
+      country: patch.country || (prev && prev.country) || (userGeo && userGeo.country) || '',
+      countryCode: patch.countryCode || (prev && prev.countryCode) || (userGeo && userGeo.countryCode) || '',
+      city: patch.city || (prev && prev.city) || (userGeo && userGeo.city) || '',
       state: patch.state || (prev && prev.state) || 'menu',
       mapId: patch.mapId !== undefined ? patch.mapId : ((prev && prev.mapId) || ''),
       mode: patch.mode !== undefined ? patch.mode : ((prev && prev.mode) || ''),
@@ -520,8 +737,12 @@ class AnalyticsStore {
   }
 
   recordClientEvent(payload = {}, authUser = null, req = null) {
-    const eventName = cleanStr(payload.event || payload.type, '', 40).toLowerCase();
     const ua = String((req && req.headers && req.headers['user-agent']) || payload.userAgent || '');
+    if (isBotUserAgent(ua)) {
+      this._recordFilteredBot();
+      return { filtered: true };
+    }
+    const eventName = cleanStr(payload.event || payload.type, '', 40).toLowerCase();
     const platform = normalizePlatform(payload.platform, ua);
     const day = this._ensureDay();
     const hour = this._ensureHour();
@@ -535,7 +756,7 @@ class AnalyticsStore {
       this.recordHeartbeat({ ...payload, platform: 'WebGL', state: 'menu' }, authUser, req);
       this._pushEvent('webgl_loaded', 'WebGL Loaded', cleanStr(payload.version || 'Engine ready', 'Engine ready', 80), { platform: 'WebGL', userId, callsign });
       this._scheduleFlush();
-      return;
+      return { filtered: false };
     }
 
     if (eventName === 'webgl_error') {
@@ -543,7 +764,7 @@ class AnalyticsStore {
       day.webglErrors += 1;
       this._pushEvent('webgl_error', 'WebGL Error', cleanStr(payload.error || payload.detail, 'Load failure', 120), { platform: 'WebGL', userId, callsign });
       this._scheduleFlush();
-      return;
+      return { filtered: false };
     }
 
     if (eventName === 'match_started') {
@@ -558,12 +779,18 @@ class AnalyticsStore {
       this.recordHeartbeat({ ...payload, platform, state: 'in_match', mapId: mapName, mode: modeName }, authUser, req);
       this._pushEvent('match_started', 'Match Started', `${modeName} on ${mapName}`, { platform, userId, callsign });
       this._scheduleFlush();
-      return;
+      return { filtered: false };
     }
 
     if (eventName === 'match_ended') {
       this.recordHeartbeat({ ...payload, platform, state: 'menu', mapId: '', mode: '' }, authUser, req);
     }
+    return { filtered: false };
+  }
+
+  recordAdminPurge(purgedCount) {
+    this._pushEvent('admin', 'Admin Cleanup', `Purged ${purgedCount} empty 0-match guest account(s)`, {});
+    this._scheduleFlush();
   }
 
   recordAuthEvent(kind, user, req = null) {
@@ -595,6 +822,7 @@ class AnalyticsStore {
       });
     }
     this.recordApiActivity(user, req, 'menu');
+    this._resolveGeoAsync(req, { sessionKey: `u:${user.userId}`, userId: user.userId, countMetric: kind === 'register' || kind === 'google_register' });
     this._scheduleFlush();
   }
 
@@ -639,6 +867,7 @@ class AnalyticsStore {
       { platform, userId: user.userId, callsign: user.callsign }
     );
     this.recordApiActivity(user, req, 'menu');
+    this._resolveGeoAsync(req, { sessionKey: `u:${user.userId}`, userId: user.userId, countMetric: true });
     this._scheduleFlush();
   }
 
@@ -681,6 +910,9 @@ class AnalyticsStore {
         platform: sess.platform,
         device: sess.device,
         browser: sess.browser,
+        country: sess.country || '',
+        countryCode: sess.countryCode || '',
+        city: sess.city || '',
         state: sess.state,
         mapId: sess.mapId,
         mode: sess.mode,
@@ -765,6 +997,8 @@ class AnalyticsStore {
     const users = db.listUsers();
     let registeredUsers = 0;
     let guestUsers = 0;
+    let playedAccounts = 0;
+    let zeroMatchGuests = 0;
     let googleUsers = 0;
     let passwordUsers = 0;
     let newRegToday = 0;
@@ -826,7 +1060,12 @@ class AnalyticsStore {
       }
 
       const st = u.stats || {};
-      dbTotalMatches += Number(st.matchesPlayed || 0);
+      const userMatches = Number(st.matchesPlayed || 0);
+      if (userMatches > 0) playedAccounts++;
+      if (isGuest && userMatches === 0 && Number(st.kills || 0) === 0 && Number(u.xp || 0) === 0 && !u.username && !u.googleSub && !u.email) {
+        zeroMatchGuests++;
+      }
+      dbTotalMatches += userMatches;
       totalKills += Number(st.kills || 0);
       totalDeaths += Number(st.deaths || 0);
       totalHeadshots += Number(st.headshots || 0);
@@ -877,6 +1116,7 @@ class AnalyticsStore {
     let playsToday = 0;
     let plays7d = 0;
     let webglLoadsToday = 0;
+    let botsFilteredToday = 0;
 
     for (let i = 13; i >= 0; i--) {
       const d = new Date(nowMs - i * msDay);
@@ -884,6 +1124,7 @@ class AnalyticsStore {
       const b = this.state.daily[key] || {};
       const visits = Number(b.pageVisits || 0);
       const unique = Number(b.uniqueVisitors || 0);
+      const botsDay = Number(b.botsFiltered || 0);
       const loads = Number(b.webglLoads || 0);
       const starts = Number(b.matchesStarted || 0);
       const completions = Math.max(Number(b.matchesCompleted || 0), retroMatchesByDay[key] || 0);
@@ -896,6 +1137,7 @@ class AnalyticsStore {
         uniqueToday = unique;
         playsToday = plays;
         webglLoadsToday = loads;
+        botsFilteredToday = botsDay;
       }
       if (i < 7) {
         visits7d += visits;
@@ -983,6 +1225,8 @@ class AnalyticsStore {
         totalAccounts: users.length,
         registeredUsers,
         guestUsers,
+        playedAccounts,
+        zeroMatchGuests,
         googleUsers,
         passwordUsers,
         newRegToday,
@@ -1002,6 +1246,8 @@ class AnalyticsStore {
         pageVisits7d: visits7d,
         uniqueVisitorsTotal: this.state.totals.uniqueVisitors || 0,
         uniqueVisitorsToday: uniqueToday,
+        botsFilteredTotal: this.state.totals.botsFiltered || 0,
+        botsFilteredToday,
         webglLoadsTotal: this.state.totals.webglLoads || 0,
         webglLoadsToday,
         webglErrorsTotal: this.state.totals.webglErrors || 0,
@@ -1043,6 +1289,14 @@ class AnalyticsStore {
         referrers: Object.entries(this.state.breakdowns.referrers || {})
           .map(([name, count]) => ({ name, count }))
           .sort((a, b) => b.count - a.count)
+          .slice(0, 15),
+        countries: Object.entries(this.state.breakdowns.countries || {})
+          .map(([name, count]) => ({ name, count }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 20),
+        cities: Object.entries(this.state.breakdowns.cities || {})
+          .map(([name, count]) => ({ name, count }))
+          .sort((a, b) => b.count - a.count)
           .slice(0, 15)
       },
       recentMatches: recentMatches.slice(0, 30),
@@ -1073,6 +1327,9 @@ class AnalyticsStore {
       const deaths = Number(st.deaths || 0);
       const kd = deaths > 0 ? Number((kills / deaths).toFixed(2)) : kills;
       const live = activeByUid.get(u.userId);
+      const geo = (live && live.countryCode)
+        ? { country: live.country, countryCode: live.countryCode, city: live.city || '' }
+        : ((this.state.userGeo && this.state.userGeo[u.userId]) || null);
       const lastActiveAt = live
         ? new Date(live.lastSeenAt).toISOString()
         : (u.lastLoginAt || u.updatedAt || u.createdAt || '');
@@ -1097,12 +1354,17 @@ class AnalyticsStore {
         online: Boolean(live),
         onlineState: live ? live.state : '',
         onlinePlatform: live ? live.platform : '',
+        country: geo ? geo.country : '',
+        countryCode: geo ? geo.countryCode : '',
+        city: geo ? geo.city : '',
         createdAt: u.createdAt || '',
         lastActiveAt
       };
     });
 
     if (filter === 'registered') list = list.filter((u) => !u.isGuest);
+    else if (filter === 'played') list = list.filter((u) => u.matchesPlayed > 0);
+    else if (filter === 'zero_match_guests') list = list.filter((u) => u.isGuest && u.matchesPlayed === 0);
     else if (filter === 'google') list = list.filter((u) => !u.isGuest && u.authProvider === 'google');
     else if (filter === 'password') list = list.filter((u) => !u.isGuest && u.authProvider === 'password');
     else if (filter === 'guests') list = list.filter((u) => u.isGuest);
@@ -1113,7 +1375,9 @@ class AnalyticsStore {
         u.callsign.toLowerCase().includes(q) ||
         u.username.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
-        u.userId.toLowerCase().includes(q)
+        u.userId.toLowerCase().includes(q) ||
+        u.country.toLowerCase().includes(q) ||
+        u.city.toLowerCase().includes(q)
       );
     }
 
@@ -1137,4 +1401,4 @@ class AnalyticsStore {
   }
 }
 
-module.exports = { AnalyticsStore, normalizeMapName, normalizePlatform, parseUserAgent };
+module.exports = { AnalyticsStore, normalizeMapName, normalizePlatform, parseUserAgent, isBotUserAgent };

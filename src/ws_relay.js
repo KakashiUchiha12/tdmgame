@@ -215,6 +215,7 @@ function toRoomSummary(room) {
 
 function createWsRelay(options = {}) {
   const maxFrameBytes = options.maxFrameBytes || MAX_FRAME_BYTES;
+  const onEvent = typeof options.onEvent === 'function' ? options.onEvent : null;
   const peers = new Map(); // peerId -> peer
   const rooms = new Map(); // roomCode -> room
 
@@ -477,6 +478,9 @@ function createWsRelay(options = {}) {
         rooms.set(roomCode, room);
         peer.roomCode = roomCode;
         peer.member = member;
+        if (onEvent) {
+          onEvent({ type: 'room_created', roomCode, callsign, mode, mapScene });
+        }
 
         sendJson(peer, {
           type: 'room_joined',
@@ -664,6 +668,16 @@ function createWsRelay(options = {}) {
           room: toRoomSummary(room),
           members: room.members.map(cloneMember)
         });
+        if (onEvent) {
+          onEvent({
+            type: 'mp_match_started',
+            roomCode: room.roomCode,
+            callsign: room.hostCallsign,
+            mode: room.mode,
+            mapScene: room.mapScene,
+            playerCount: room.members.length
+          });
+        }
         return;
       }
 
@@ -1057,6 +1071,7 @@ function createWsRelay(options = {}) {
       fragOpcode: null,
       fragChunks: [],
       fragBytes: 0,
+      connectedAt: Date.now(),
       lastActivityAt: Date.now(),
       closed: false,
       closeSent: false,
@@ -1089,6 +1104,25 @@ function createWsRelay(options = {}) {
     return Array.from(rooms.values()).map(toRoomSummary);
   }
 
+  function listLivePeers() {
+    const out = [];
+    for (const peer of peers.values()) {
+      if (peer.closed) continue;
+      const room = peer.roomCode ? rooms.get(peer.roomCode) : null;
+      out.push({
+        peerId: peer.peerId,
+        callsign: (peer.member && peer.member.callsign) || 'Multiplayer Peer',
+        roomCode: peer.roomCode || '',
+        inMatch: Boolean((peer.member && peer.member.inMatch) || (room && room.inMatch)),
+        mode: (room && room.mode) || '',
+        mapScene: (room && room.mapScene) || '',
+        connectedAt: peer.connectedAt || peer.lastActivityAt,
+        lastActivityAt: peer.lastActivityAt
+      });
+    }
+    return out;
+  }
+
   function closeAll(destroySockets = false) {
     clearInterval(heartbeatTimer);
     for (const peer of Array.from(peers.values())) {
@@ -1108,6 +1142,7 @@ function createWsRelay(options = {}) {
   return {
     handleUpgrade,
     listRooms,
+    listLivePeers,
     closeAll,
     getStats: () => ({
       peerCount: peers.size,

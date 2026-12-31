@@ -39,13 +39,32 @@ function loadConfig(overrides = {}) {
     }
   }
 
+  let adminKey = (overrides.adminKey || process.env.ADMIN_KEY || process.env.ADMIN_PASSWORD || '').trim();
+  let adminKeySource = adminKey ? 'env' : '';
+  if (!adminKey) {
+    const adminSecretFile = path.join(dataDir, 'admin.secret');
+    if (fs.existsSync(adminSecretFile)) {
+      adminKey = fs.readFileSync(adminSecretFile, 'utf8').trim();
+      adminKeySource = 'file';
+    }
+    if (!adminKey) {
+      adminKey = crypto.randomBytes(24).toString('base64url');
+      fs.writeFileSync(adminSecretFile, adminKey + '\n', { mode: 0o600 });
+      adminKeySource = 'generated';
+    }
+  }
+
   return {
     host: overrides.host || process.env.HOST || '0.0.0.0',
     port: Number(overrides.port !== undefined ? overrides.port : (process.env.PORT || 4800)),
     dataDir,
     dbFile: path.join(dataDir, 'db.json'),
     walFile: path.join(dataDir, 'db.wal.jsonl'),
+    analyticsFile: path.join(dataDir, 'analytics.json'),
     jwtSecret,
+    adminKey,
+    adminKeySource,
+    adminSessionTtlSeconds: Number(overrides.adminSessionTtlSeconds || process.env.ADMIN_SESSION_TTL_SEC || 60 * 60 * 24 * 7),
     googleClientId,
     googleClientSecret,
     tokenTtlSeconds: Number(overrides.tokenTtlSeconds || process.env.TOKEN_TTL_SEC || 60 * 60 * 24 * 30),

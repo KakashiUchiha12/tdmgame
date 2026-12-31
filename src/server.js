@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const { URL } = require('node:url');
 const { loadConfig } = require('./config');
@@ -21,6 +22,8 @@ const {
 const { hashPassword, verifyPassword, signJwt, verifyJwt, newId } = require('./crypto');
 const { AtomicJsonWalDb } = require('./db');
 const { createWsRelay } = require('./ws_relay');
+const { AnalyticsStore } = require('./analytics');
+const { renderAdminDashboardHtml } = require('./admin_ui');
 
 class HttpError extends Error {
   constructor(statusCode, message, code = 'BAD_REQUEST') {
@@ -33,10 +36,42 @@ class HttpError extends Error {
 function setCorsHeaders(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Accept');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Accept, X-Admin-Key');
   res.setHeader('Access-Control-Max-Age', '86400');
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+}
+
+function parseCookies(req) {
+  const out = {};
+  const raw = String((req && req.headers && req.headers.cookie) || '');
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function timingSafeStringEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function getClientIp(req) {
+  const fwd = String((req && req.headers && req.headers['x-forwarded-for']) || '').split(',')[0].trim();
+  return fwd || (req && req.socket && req.socket.remoteAddress) || 'unknown';
 }
 
 function sendJson(res, statusCode, payload) {
@@ -445,11 +480,51 @@ function createAppServer(configOverrides = {}) {
     configOverrides.webRoot || process.env.WEB_ROOT || path.resolve(__dirname, '../../Builds/WebGL')
   );
   const db = new AtomicJsonWalDb(config);
-  const wsRelay = createWsRelay();
+  const analytics = new AnalyticsStore(config);
+  const wsRelay = createWsRelay({
+    onEvent: (evt) => analytics.recordRelayEvent(evt)
+  });
   const startedAt = Date.now();
+  const adminLoginFailures = new Map(); // ip -> { count, resetAt }
+  const ADMIN_COOKIE_NAME = 'apex_admin_session';
   const verifyGoogleAuth = typeof configOverrides.googleVerifier === 'function'
     ? configOverrides.googleVerifier
     : defaultVerifyGoogleAuth;
+
+  function issueAdminToken() {
+    return signJwt({ role: 'admin', sub: 'admin' }, config.jwtSecret, config.adminSessionTtlSeconds);
+  }
+
+  function isAdminAuthorized(req) {
+    const headerKey = String((req && req.headers && req.headers['x-admin-key']) || '').trim();
+    if (headerKey && timingSafeStringEqual(headerKey, config.adminKey)) {
+      return true;
+    }
+    const bearer = extractBearerToken(req);
+    if (bearer) {
+      if (timingSafeStringEqual(bearer, config.adminKey)) return true;
+      const claims = verifyJwt(bearer, config.jwtSecret);
+      if (claims && claims.role === 'admin') return true;
+    }
+    const cookies = parseCookies(req);
+    const cookieToken = cookies[ADMIN_COOKIE_NAME];
+    if (cookieToken) {
+      const claims = verifyJwt(cookieToken, config.jwtSecret);
+      if (claims && claims.role === 'admin') return true;
+    }
+    return false;
+  }
+
+  function requireAdmin(req) {
+    if (!isAdminAuthorized(req)) {
+      throw new HttpError(401, 'Admin authentication required', 'ADMIN_UNAUTHORIZED');
+    }
+  }
+
+  function isHttpsRequest(req) {
+    const proto = String((req && req.headers && req.headers['x-forwarded-proto']) || '').toLowerCase();
+    return proto === 'https' || Boolean(req && req.socket && req.socket.encrypted);
+  }
 
   function issueToken(user) {
     return signJwt(
@@ -476,6 +551,7 @@ function createAppServer(configOverrides = {}) {
     if (!user) {
       throw new HttpError(401, 'Account not found for token', 'UNAUTHORIZED');
     }
+    analytics.recordApiActivity(user, req);
     return user;
   }
 
@@ -498,6 +574,119 @@ function createAppServer(configOverrides = {}) {
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
     const pathname = reqUrl.pathname;
     const method = req.method || 'GET';
+    if (pathname.startsWith('/api/')) {
+      analytics.recordApiRequest();
+    }
+
+    // ---- Admin Dashboard UI & Protected Admin API ----
+    if ((method === 'GET' || method === 'HEAD') && (pathname === '/admin' || pathname === '/admin/')) {
+      const html = renderAdminDashboardHtml();
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('Content-Length', Buffer.byteLength(html, 'utf8'));
+      if (method === 'HEAD') {
+        res.end();
+        return;
+      }
+      res.end(html);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/session') {
+      return sendJson(res, 200, {
+        ok: true,
+        authenticated: isAdminAuthorized(req)
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/admin/login') {
+      const ip = getClientIp(req);
+      const now = Date.now();
+      const rec = adminLoginFailures.get(ip);
+      if (rec && rec.resetAt > now && rec.count >= 10) {
+        const retrySec = Math.ceil((rec.resetAt - now) / 1000);
+        throw new HttpError(429, `Too many failed attempts. Retry in ${retrySec}s.`, 'RATE_LIMITED');
+      }
+
+      const body = await readJsonBody(req, 8 * 1024);
+      const submittedKey = String(body.key || body.password || '').trim();
+      if (!submittedKey || !timingSafeStringEqual(submittedKey, config.adminKey)) {
+        const nextCount = (rec && rec.resetAt > now ? rec.count : 0) + 1;
+        adminLoginFailures.set(ip, { count: nextCount, resetAt: now + 15 * 60 * 1000 });
+        throw new HttpError(401, 'Invalid admin access key', 'INVALID_ADMIN_KEY');
+      }
+
+      adminLoginFailures.delete(ip);
+      const adminToken = issueAdminToken();
+      const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+      res.setHeader(
+        'Set-Cookie',
+        `${ADMIN_COOKIE_NAME}=${encodeURIComponent(adminToken)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${config.adminSessionTtlSeconds}${secureFlag}`
+      );
+      return sendJson(res, 200, { ok: true, authenticated: true, token: adminToken });
+    }
+
+    if (method === 'POST' && pathname === '/api/admin/logout') {
+      const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+      res.setHeader(
+        'Set-Cookie',
+        `${ADMIN_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secureFlag}`
+      );
+      return sendJson(res, 200, { ok: true, authenticated: false });
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/overview') {
+      requireAdmin(req);
+      const snapshot = analytics.buildDashboardSnapshot({ db, wsRelay, startedAt, config });
+      return sendJson(res, 200, { ok: true, ...snapshot });
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/users') {
+      requireAdmin(req);
+      const search = reqUrl.searchParams.get('search') || '';
+      const filter = reqUrl.searchParams.get('filter') || 'all';
+      const sort = reqUrl.searchParams.get('sort') || 'lastActive';
+      const limit = Number(reqUrl.searchParams.get('limit') || 100);
+      const data = analytics.buildUsersList(db, { search, filter, sort, limit });
+      return sendJson(res, 200, { ok: true, ...data });
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/export') {
+      requireAdmin(req);
+      const snapshot = analytics.buildDashboardSnapshot({ db, wsRelay, startedAt, config });
+      const users = analytics.buildUsersList(db, { limit: 500 });
+      setCorsHeaders(res);
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="apex-ops-${new Date().toISOString().slice(0, 10)}.json"`);
+      res.end(JSON.stringify({ exportedAt: new Date().toISOString(), overview: snapshot, users: users.users }, null, 2));
+      return;
+    }
+
+    // ---- Lightweight Public Game & WebGL Telemetry Endpoints ----
+    if (method === 'POST' && pathname === '/api/telemetry/visit') {
+      const body = await readJsonBody(req, 16 * 1024);
+      analytics.recordPageVisit(body, req);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (method === 'POST' && pathname === '/api/telemetry/heartbeat') {
+      const body = await readJsonBody(req, 16 * 1024);
+      const authUser = optionalAuthUser(req, body.token);
+      analytics.recordHeartbeat(body, authUser, req);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (method === 'POST' && pathname === '/api/telemetry/event') {
+      const body = await readJsonBody(req, 16 * 1024);
+      const authUser = optionalAuthUser(req, body.token);
+      analytics.recordClientEvent(body, authUser, req);
+      return sendJson(res, 200, { ok: true });
+    }
 
     if (method === 'GET' && (pathname === '/health' || pathname === '/api/health')) {
       return sendJson(res, 200, {
@@ -619,6 +808,7 @@ function createAppServer(configOverrides = {}) {
       });
 
       const token = issueToken(result.user);
+      analytics.recordAuthEvent(result.status === 201 ? 'google_register' : 'login', result.user, req);
       return sendJson(res, result.status, {
         ok: true,
         token,
@@ -671,6 +861,7 @@ function createAppServer(configOverrides = {}) {
       });
 
       const token = issueToken(result.user);
+      analytics.recordAuthEvent('register', result.user, req);
       return sendJson(res, result.status, {
         ok: true,
         token,
@@ -698,6 +889,7 @@ function createAppServer(configOverrides = {}) {
       });
 
       const token = issueToken(user);
+      analytics.recordAuthEvent('login', user, req);
       return sendJson(res, 200, {
         ok: true,
         token,
@@ -738,6 +930,7 @@ function createAppServer(configOverrides = {}) {
       });
 
       const token = issueToken(result.user);
+      analytics.recordAuthEvent(result.status === 201 ? 'guest_created' : 'login', result.user, req);
       return sendJson(res, result.status, {
         ok: true,
         token,
@@ -770,6 +963,7 @@ function createAppServer(configOverrides = {}) {
         return user;
       });
 
+      analytics.recordAuthEvent('claim', updated, req);
       return sendJson(res, 200, {
         ok: true,
         token: issueToken(updated),
@@ -1335,6 +1529,7 @@ function createAppServer(configOverrides = {}) {
         };
       });
 
+      analytics.recordMatchCompleted(result.user, result.matchEntry, req);
       return sendJson(res, 200, {
         ok: true,
         reward: result.reward,
@@ -1385,6 +1580,9 @@ function createAppServer(configOverrides = {}) {
 
     if ((method === 'GET' || method === 'HEAD') && !pathname.startsWith('/api/') && pathname !== '/ws') {
       const rawUrlPath = (req.url || '/').startsWith('/') ? (req.url || '/').split('?')[0] : pathname;
+      if (method === 'GET' && (rawUrlPath === '/' || rawUrlPath === '/index.html')) {
+        analytics.recordPageVisit({ path: rawUrlPath, platform: 'WebGL' }, req);
+      }
       return serveWebGlStatic(req, res, rawUrlPath, webRoot);
     }
 
@@ -1414,11 +1612,12 @@ function createAppServer(configOverrides = {}) {
 
   const originalClose = server.close.bind(server);
   server.close = (cb) => {
+    analytics.close();
     wsRelay.closeAll(true);
     return originalClose(cb);
   };
 
-  return { server, config, db, wsRelay, webRoot };
+  return { server, config, db, analytics, wsRelay, webRoot };
 }
 
 if (require.main === module) {

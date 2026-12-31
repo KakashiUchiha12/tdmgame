@@ -171,8 +171,49 @@
       var fsBtn = document.querySelector("#fullscreen-btn");
 
       var BUILD_VERSION = "2.2.20";
+      var TELEMETRY_API = "https://tdmgame-production.up.railway.app";
       var CACHE_NAME = "apex-protocol-gh-" + BUILD_VERSION;
       var IS_LOCAL = (location.hostname === "127.0.0.1" || location.hostname === "localhost");
+      var _rawFetch = window.fetch.bind(window);
+      var _teleVisitorId = (function () {
+        try {
+          var v = localStorage.getItem("apex_vid");
+          if (!v) {
+            v = "v_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+            localStorage.setItem("apex_vid", v);
+          }
+          return v;
+        } catch (e) { return "v_" + Math.random().toString(36).slice(2); }
+      })();
+      var _teleSessionId = "s_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      var _teleState = "loading";
+      function sendTelemetry(route, body) {
+        if (IS_LOCAL) return;
+        try {
+          var payload = Object.assign({
+            visitorId: _teleVisitorId,
+            sessionId: _teleSessionId,
+            platform: "WebGL",
+            version: BUILD_VERSION
+          }, body || {});
+          _rawFetch(TELEMETRY_API + route, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+            keepalive: true
+          }).catch(function () {});
+        } catch (e) {}
+      }
+      sendTelemetry("/api/telemetry/visit", {
+        path: location.pathname || "/",
+        referrer: document.referrer || "",
+        state: "loading"
+      });
+      setInterval(function () {
+        if (document.visibilityState === "visible") {
+          sendTelemetry("/api/telemetry/heartbeat", { state: _teleState });
+        }
+      }, 30000);
       var CDN_BASE = IS_LOCAL ? "" : "https://cdn.jsdelivr.net/gh/KakashiUchiha12/tdmgame@03b7106/";
       var PART0_MASK_BYTES = 64;
       var PART0_MASK_KEY = 0x5A;
@@ -516,10 +557,13 @@
 
           overlay.style.display = "none";
           fsBtn.style.display = "block";
+          _teleState = "menu";
+          sendTelemetry("/api/telemetry/event", { event: "webgl_loaded", state: "menu" });
           fsBtn.onclick = function () {
             unityInstance.SetFullscreen(1);
           };
         } catch (err) {
+          sendTelemetry("/api/telemetry/event", { event: "webgl_error", error: String(err && err.message ? err.message : err) });
           showError(err && err.message ? err.message : err);
         }
         })();
